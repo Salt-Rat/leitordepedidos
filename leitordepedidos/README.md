@@ -2,9 +2,9 @@
 
 Aplicativo Android para ler comandas, conferir o cliente e o endereço, separar pedidos em grupos de rota e abrir o percurso no Google Maps.
 
-## Instalar a versão 0.1.1
+## Instalar a versão 0.1.2
 
-Abra `Leitor-de-Pedidos-0.1.1-teste.apk` no celular e confirme a atualização. O pacote de teste e a chave de assinatura são os mesmos da versão 0.1.0. Instale por cima da versão anterior, sem desinstalar, para manter os pedidos.
+Abra `Leitor-de-Pedidos-0.1.2-teste.apk` no celular e confirme a atualização. Instale por cima da versão anterior, sem desinstalar, para manter os pedidos.
 
 ## Fotografar e revisar
 
@@ -20,7 +20,7 @@ A leitura de ruas e quebras de linha mantém as regras anteriores. A foto não �
 4. Toque em **Criar rota com selecionados**. Somente esses pedidos entram na rota.
 5. Informe partida e destino, toque em **Gerar rota** e depois **Abrir no Google Maps**.
 
-O modo padrão funciona sem servidor ou chave de API. Mantém a ordem dos pedidos e o Google Maps calcula os caminhos, distância e duração ao abrir. Não otimiza automaticamente a sequência de entregas. Lotes longos são abertos por trechos, com até três paradas intermediárias por link. Também existe navegação de uma parada por vez. O limite atual do lote é de 25 paradas intermediárias.
+O modo padrão funciona sem servidor ou chave de API. Mantém a ordem dos pedidos e o Google Maps calcula os caminhos, distância e duração ao abrir. Não otimiza automaticamente a sequência de entregas. Cada link abre até 10 paradas intermediárias; lotes maiores são abertos por trechos. Também existe navegação de uma parada por vez. O limite atual do lote é de 25 paradas intermediárias.
 
 A opção **Otimizar sequência pela API configurada** é opcional e exige o [servidor de rotas](server/README.md).
 

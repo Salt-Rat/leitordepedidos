@@ -431,7 +431,7 @@ private fun RouteScreen(activity: MainActivity, model: OrdersModel, p: Plan, ord
     val points = listOf(p.lastCompleted.ifBlank { p.origin }) + remaining.mapNotNull(p.addresses::get) +
         listOf(final).filter(String::isNotBlank)
     CheckLine("Navegar uma parada por vez", oneStop) { oneStop = it }
-    val pieces = runCatching { mapsSegments(points, "DRIVE", if (oneStop) 0 else 3) }.getOrDefault(emptyList())
+    val pieces = runCatching { mapsSegments(points, "DRIVE", if (oneStop) 0 else 10) }.getOrDefault(emptyList())
     val index = p.segment.coerceIn(0, (pieces.size - 1).coerceAtLeast(0))
     if (pieces.isNotEmpty()) {
         Text("Trecho ${index + 1} de ${pieces.size}")
