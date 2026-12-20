@@ -433,6 +433,13 @@ private fun RouteScreen(activity: MainActivity, model: OrdersModel, p: Plan, ord
     CheckLine("Navegar uma parada por vez", oneStop) { oneStop = it }
     val pieces = runCatching { mapsSegments(points, "DRIVE", if (oneStop) 0 else 10) }.getOrDefault(emptyList())
     val index = p.segment.coerceIn(0, (pieces.size - 1).coerceAtLeast(0))
+    remaining.firstOrNull()?.let { id ->
+        p.addresses[id]?.let { address ->
+            TextButton(onClick = { copyAddress(activity, address.split(",").take(2).joinToString(", ").trim()) }) {
+                Text("Copiar rua e número")
+            }
+        }
+    }
     if (pieces.isNotEmpty()) {
         Text("Trecho ${index + 1} de ${pieces.size}")
         Button(enabled = !busy, onClick = { launchMaps(activity, mapsLink(pieces[index], "DRIVE"), pieces[index][1]) }) {
