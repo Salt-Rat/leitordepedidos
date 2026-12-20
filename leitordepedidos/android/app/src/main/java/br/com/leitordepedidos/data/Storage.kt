@@ -6,6 +6,9 @@ import br.com.leitordepedidos.domain.*
 import com.google.gson.Gson
 import kotlinx.coroutines.flow.map
 import java.util.UUID
+import br.com.leitordepedidos.feature.LocalReceiptReader
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Entity(tableName = "streets", indices = [Index(value = ["streetKey"], unique = true)])
 data class Street(@PrimaryKey val id: String, val streetKey: String, @Embedded val address: Address)
@@ -15,7 +18,8 @@ data class Street(@PrimaryKey val id: String, val streetKey: String, @Embedded v
 data class Order(@PrimaryKey val id: String = UUID.randomUUID().toString(),
     @Embedded val address: Address = Address(), val state: String = "RASCUNHO",
     val streetId: String? = null, val revision: Long = 0, val created: Long = System.currentTimeMillis(),
-    val delivered: Long? = null, val receiptKey: String? = null)
+    val delivered: Long? = null, val receiptKey: String? = null,
+    @ColumnInfo(defaultValue = "''") val routeName: String = "")
 
 @Entity(tableName = "journey")
 data class Journey(@PrimaryKey val id: Int = 1, val payload: String)
@@ -41,13 +45,21 @@ interface LocalDao {
     @Delete suspend fun delete(value: Order)
     @Delete suspend fun delete(value: Street)
     @Query("DELETE FROM orders WHERE state = 'ENTREGUE'") suspend fun clearHistory()
+    @Query("DELETE FROM orders WHERE id IN (:ids)") suspend fun deleteOrders(ids: List<String>)
+    @Query("UPDATE orders SET routeName = :name WHERE id IN (:ids)") suspend fun assignRoute(ids: List<String>, name: String)
 }
 
-@Database(entities = [Order::class, Street::class, Journey::class], version = 1)
+@Database(entities = [Order::class, Street::class, Journey::class], version = 2)
 abstract class LocalDb : RoomDatabase() {
     abstract fun dao(): LocalDao
     companion object {
-        fun open(context: Context) = Room.databaseBuilder(context.applicationContext, LocalDb::class.java, "pedidos.db").build()
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE orders ADD COLUMN routeName TEXT NOT NULL DEFAULT ''")
+            }
+        }
+        fun open(context: Context) = Room.databaseBuilder(context.applicationContext, LocalDb::class.java, "pedidos.db")
+            .addMigrations(MIGRATION_1_2).build()
     }
 }
 
@@ -63,14 +75,14 @@ class Repository(private val db: LocalDb) {
     suspend fun save(order: Order, confirm: Boolean): Unit = db.withTransaction {
         val old = dao.order(order.id)
         check(old?.state != "ENTREGUE")
-        require(!confirm || order.address.valid())
-        val address = order.address
+        val address = order.address.copy(cidade = LocalReceiptReader.CITY, uf = LocalReceiptReader.STATE)
+        require(!confirm || address.valid())
         val changed = old != null && (old.address.key() != address.key() || !confirm)
         val street = if (!confirm) null else dao.street(address.streetKey()) ?: Street(
             UUID.randomUUID().toString(), address.streetKey(),
             address.copy(numero = "", cliente = "", complemento = "", referencia = "")
         ).also { dao.save(it) }
-        dao.save(order.copy(state = if (confirm) "PENDENTE" else "RASCUNHO", streetId = street?.id,
+        dao.save(order.copy(address = address, state = if (confirm) "PENDENTE" else "RASCUNHO", streetId = street?.id,
             revision = (old?.revision ?: 0) + if (changed) 1 else 0))
         val current = plan()
         if (changed && order.id in current.ids) persist(current.invalidate())
@@ -106,6 +118,22 @@ class Repository(private val db: LocalDb) {
     suspend fun clearHistory(): Unit = db.withTransaction {
         require(plan().ids.isEmpty()) { "Finalize o lote antes de limpar o histórico." }
         dao.clearHistory()
+    }
+
+    suspend fun assignRoute(ids: Set<String>, name: String): Unit = db.withTransaction {
+        require(name.trim().isNotEmpty()) { "Informe um nome para a rota." }
+        dao.assignRoute(ids.toList(), name.trim())
+    }
+
+    suspend fun deleteOrders(ids: Set<String>): Unit = db.withTransaction {
+        dao.deleteOrders(ids.toList())
+        val current = plan()
+        if (current.ids.any { it in ids } || current.members.values.any { members -> members.any { it in ids } }) {
+            persist(current.invalidate().copy(ids = current.ids.filterNot { it in ids },
+                members = emptyMap(), addresses = emptyMap(), lastCompleted = "", returnTo = "",
+                last = current.last.takeUnless { it in ids }.orEmpty(),
+                end = if (current.last in ids && current.end == "PEDIDO") "RETORNO" else current.end))
+        }
     }
 
     suspend fun configure(change: (Plan) -> Plan): Unit = db.withTransaction {
@@ -146,6 +174,11 @@ class Repository(private val db: LocalDb) {
         if (p.attempt == attempt && p.revision == request.revision) {
             persist(p.copy(attempt = null, result = result?.takeIf { it.matches(request) }))
         }
+    }
+
+    suspend fun calculateLocal() {
+        val (attempt, request) = prepare()
+        result(attempt, request, RouteResult(request.revision, request.order(request.stops.indices.toList()), 0, 0))
     }
 
     suspend fun recover(): Unit = db.withTransaction {

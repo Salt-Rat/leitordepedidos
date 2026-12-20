@@ -30,6 +30,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import br.com.leitordepedidos.data.*
 import br.com.leitordepedidos.domain.*
 import br.com.leitordepedidos.feature.Capture
+import br.com.leitordepedidos.feature.LocalReceiptReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -57,22 +58,18 @@ class OrdersModel(app: Application) : AndroidViewModel(app) {
         private set
     var token = ""
         private set
-    var city = preferences.getString("city", "").orEmpty()
-        private set
-    var uf = preferences.getString("uf", "").orEmpty()
-        private set
+    val city = LocalReceiptReader.CITY
+    val uf = LocalReceiptReader.STATE
 
     init {
         app.cacheDir.listFiles()?.filter { it.name.startsWith("cupom-") && it.extension == "jpg" }?.forEach { it.delete() }
         run { repo.recover() }
     }
 
-    fun settings(url: String, credential: String, city: String, uf: String) {
+    fun settings(url: String, credential: String) {
         server = url.trim()
         token = credential.trim()
-        this.city = city.trim()
-        this.uf = uf.trim().uppercase()
-        preferences.edit().putString("server", server).putString("city", this.city).putString("uf", this.uf).apply()
+        preferences.edit().putString("server", server).apply()
     }
 
     fun run(action: suspend () -> Unit) {
@@ -88,13 +85,15 @@ class OrdersModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun calculate(settings: (Plan) -> Plan, simulation: Boolean) = run {
+    fun calculate(settings: (Plan) -> Plan, optimize: Boolean) = run {
         repo.configure(settings)
+        if (!optimize) {
+            repo.calculateLocal()
+            return@run
+        }
         val (attempt, request) = repo.prepare()
         try {
-            val result = if (BuildConfig.DEBUG && simulation) {
-                RouteResult(request.revision, request.order(request.stops.indices.reversed().toList()), 0, 0)
-            } else RemoteRoutes(server, token).calculate(request, attempt)
+            val result = RemoteRoutes(server, token).calculate(request, attempt)
             repo.result(attempt, request, result)
         } catch (e: Exception) {
             repo.result(attempt, request, null)
@@ -119,6 +118,10 @@ private fun OrdersApp(activity: MainActivity, model: OrdersModel) {
     var why by rememberSaveable { mutableStateOf("") }
     var search by rememberSaveable { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var routeFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var routeName by rememberSaveable { mutableStateOf("") }
+    var bulkDelete by remember { mutableStateOf<Set<String>?>(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) screen = "Câmera" else why = "Câmera não autorizada. Você pode digitar o pedido."
     }
@@ -161,12 +164,44 @@ private fun OrdersApp(activity: MainActivity, model: OrdersModel) {
                         TextButton(onClick = { screen = "Ruas" }) { Text("Ruas") }
                         TextButton(onClick = { screen = "Configuração" }) { Text("Configuração") }
                     }
-                    Field("Buscar rua ou bairro", search) { search = it }
-                    val visible = orders.filter { normalized(search) in normalized(it.address.rua + " " + it.address.bairro) }
-                    val visiblePending = visible.filter { it.state == "PENDENTE" }.map { it.id }
-                    if (visiblePending.isNotEmpty()) TextButton(enabled = !busy, onClick = {
-                        model.run { model.repo.configure { p -> p.copy(ids = (p.ids + visiblePending).distinct()) } }
-                    }) { Text("Selecionar pendentes visíveis") }
+                    Field("Buscar cliente, rua ou bairro", search) { search = it }
+                    Text("Filtrar por grupo de rota")
+                    TextButton(onClick = { routeFilter = null; selected = emptySet() }) { Text(if (routeFilter == null) "Todos os grupos ✓" else "Todos os grupos") }
+                    (listOf("") + orders.map { it.routeName }.filter(String::isNotBlank).distinct().sorted()).forEach { name ->
+                        TextButton(onClick = { routeFilter = name; selected = emptySet() }) {
+                            Text(name.ifBlank { "Sem grupo" } + if (routeFilter == name) " ✓" else "")
+                        }
+                    }
+                    val visible = orders.filter { (routeFilter == null || it.routeName == routeFilter) &&
+                        normalized(search) in normalized(it.address.cliente + " " + it.address.rua + " " + it.address.bairro) }
+                    val selectedOrders = orders.filter { it.id in selected }
+                    Text("${selectedOrders.size} pedidos selecionados")
+                    Row {
+                        TextButton(enabled = !busy, onClick = { selected = visible.map { it.id }.toSet() }) { Text("Selecionar todos exibidos") }
+                        TextButton(onClick = { selected = emptySet() }) { Text("Limpar seleção") }
+                    }
+                    TextButton(enabled = !busy, onClick = { selected = visible.filter { it.state == "PENDENTE" }.map { it.id }.toSet() }) {
+                        Text("Selecionar pendentes exibidos")
+                    }
+                    if (selectedOrders.isNotEmpty()) {
+                        Field("Nome do grupo de rota", routeName) { routeName = it }
+                        Button(enabled = !busy && routeName.isNotBlank(), onClick = {
+                            val ids = selectedOrders.map { it.id }.toSet()
+                            val name = routeName.trim()
+                            model.run { model.repo.assignRoute(ids, name); routeFilter = name; selected = emptySet() }
+                        }) { Text("Salvar selecionados neste grupo") }
+                        Button(enabled = !busy && selectedOrders.all { it.state == "PENDENTE" }, onClick = {
+                            val ids = selectedOrders.map { it.id }
+                            model.run {
+                                model.repo.configure { old -> old.copy(ids = ids, lastCompleted = "", returnTo = "",
+                                    last = old.last.takeIf { it in ids }.orEmpty()) }
+                                screen = "Rota"
+                            }
+                        }) { Text("Criar rota com selecionados") }
+                        if (selectedOrders.any { it.state != "PENDENTE" }) Text("Para criar a rota, selecione apenas pedidos confirmados e ainda não entregues.")
+                        TextButton(enabled = !busy, onClick = { bulkDelete = selectedOrders.map { it.id }.toSet() }) { Text("Excluir selecionados") }
+                    }
+                    if (orders.isNotEmpty()) TextButton(enabled = !busy, onClick = { bulkDelete = orders.map { it.id }.toSet() }) { Text("Excluir todos os pedidos") }
                     Button(onClick = { screen = "Rota" }, enabled = plan.ids.isNotEmpty() && !busy) {
                         Text("Rota · ${plan.ids.size} pedidos")
                     }
@@ -174,14 +209,14 @@ private fun OrdersApp(activity: MainActivity, model: OrdersModel) {
                     visible.forEach { order ->
                         HorizontalDivider()
                         Row {
-                            if (order.state == "PENDENTE") Checkbox(order.id in plan.ids, { selected ->
-                                model.run { model.repo.configure { p ->
-                                    p.copy(ids = if (selected) (p.ids + order.id).distinct() else p.ids - order.id)
-                                } }
+                            Checkbox(order.id in selected, { checked ->
+                                selected = if (checked) selected + order.id else selected - order.id
                             }, enabled = !busy)
                             Column(Modifier.weight(1f)) {
+                                if (order.address.cliente.isNotBlank()) Text(order.address.cliente, style = MaterialTheme.typography.titleMedium)
                                 Text(order.address.rua.ifBlank { "Pedido sem endereço" } + " " + order.address.numero)
                                 Text(order.address.bairro + " · " + order.state.lowercase())
+                                if (order.routeName.isNotBlank()) Text("Grupo: ${order.routeName}")
                             }
                             if (order.state != "ENTREGUE") TextButton(onClick = {
                                 reading = null; editing = order; screen = "Revisar pedido"
@@ -199,7 +234,7 @@ private fun OrdersApp(activity: MainActivity, model: OrdersModel) {
                             if (current == null) {
                                 reading = new
                                 editing = Order(receiptKey = new.receiptKey, address = new.address.copy(
-                                    cidade = new.address.cidade.ifBlank { model.city }, uf = new.address.uf.ifBlank { model.uf }))
+                                    cidade = model.city, uf = model.uf))
                             } else {
                                 val before = reading?.address
                                 reading = new
@@ -236,15 +271,12 @@ private fun OrdersApp(activity: MainActivity, model: OrdersModel) {
                 "Configuração" -> {
                     var url by remember { mutableStateOf(model.server) }
                     var credential by remember { mutableStateOf(model.token) }
-                    var city by remember { mutableStateOf(model.city) }
-                    var uf by remember { mutableStateOf(model.uf) }
                     Field("Servidor HTTPS", url) { url = it }
                     OutlinedTextField(credential, { credential = it }, label = { Text("Token de sessão") },
                         visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                         singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Field("Cidade sugerida", city) { city = it }
-                    Field("UF sugerida", uf) { uf = it }
-                    Button(onClick = { model.settings(url, credential, city, uf); screen = "Pedidos" }) { Text("Salvar") }
+                    Text("Cidade e estado fixos: Diamantina, MG")
+                    Button(onClick = { model.settings(url, credential); screen = "Pedidos" }) { Text("Salvar") }
                 }
                 "Rota" -> RouteScreen(activity, model, plan, orders, busy)
             }
@@ -268,19 +300,28 @@ private fun OrdersApp(activity: MainActivity, model: OrdersModel) {
             confirmButton = { TextButton(onClick = { delete = null; model.run { model.repo.delete(order) } }) { Text("Excluir") } },
             dismissButton = { TextButton(onClick = { delete = null }) { Text("Cancelar") } })
     }
+    bulkDelete?.let { ids ->
+        AlertDialog(onDismissRequest = { bulkDelete = null }, title = { Text("Excluir ${ids.size} pedidos?") },
+            text = { Text("Confirma a exclusão desses pedidos? Eles serão removidos dos grupos e da rota atual. Esta ação não pode ser desfeita.") },
+            confirmButton = { TextButton(enabled = !busy, onClick = {
+                bulkDelete = null
+                model.run { model.repo.deleteOrders(ids); selected = selected - ids }
+            }) { Text("Sim, excluir") } },
+            dismissButton = { TextButton(onClick = { bulkDelete = null }) { Text("Cancelar") } })
+    }
     if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false },
         title = { Text("Limpar pedidos concluídos?") },
         confirmButton = { TextButton(onClick = { confirmClear = false; model.run { model.repo.clearHistory() } }) { Text("Limpar") } },
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancelar") } })
 }
 
-private fun preserveReview(current: Address, prior: Address?, next: Address): Address {
-    if (prior == null) return current
-    fun use(now: String, old: String, read: String) = if (now == old) read.ifBlank { now } else now
+internal fun preserveReview(current: Address, previous: Address?, next: Address): Address {
+    val prior = previous ?: Address()
+    fun use(now: String, old: String, read: String) = if (now.isBlank() || now == old) read.ifBlank { now } else now
     return Address(use(current.rua, prior.rua, next.rua), use(current.numero, prior.numero, next.numero),
         use(current.bairro, prior.bairro, next.bairro), use(current.cidade, prior.cidade, next.cidade),
         use(current.uf, prior.uf, next.uf), use(current.complemento, prior.complemento, next.complemento),
-        use(current.referencia, prior.referencia, next.referencia), current.cliente)
+        use(current.referencia, prior.referencia, next.referencia), use(current.cliente, prior.cliente, next.cliente))
 }
 
 @Composable
@@ -300,6 +341,8 @@ private fun Review(order: Order, reading: Reading?, streets: List<Street>, busy:
         "CONFERIR_BAIRRO" -> "Bairro e cidade têm o mesmo nome."
         "CONFERIR_ALIAS" -> "A nota traz um nome alternativo da rua."
         "UF_AUSENTE" -> "Confirme o estado."
+        "CLIENTE_AUSENTE" -> "Nome do cliente não identificado. Preencha o campo Cliente."
+        "CONFERIR_CLIENTE" -> "Confira o nome do cliente identificado no início da comanda."
         else -> "Confira o local de entrega na nota."
     }) }
     if (reading?.suggestions?.isNotEmpty() == true) Text(reading.suggestions.joinToString(" / "))
@@ -307,12 +350,11 @@ private fun Review(order: Order, reading: Reading?, streets: List<Street>, busy:
     streets.filter { a.rua.trim().length >= 3 && normalized(a.rua) in normalized(it.address.rua) &&
         normalized(a.rua) != normalized(it.address.rua) }.take(3).forEach { street ->
         TextButton(onClick = { change(a.copy(rua = street.address.rua, bairro = street.address.bairro,
-            cidade = street.address.cidade, uf = street.address.uf)) }) { Text("Usar ${street.address.rua} · ${street.address.bairro}") }
+            cidade = LocalReceiptReader.CITY, uf = LocalReceiptReader.STATE)) }) { Text("Usar ${street.address.rua} · ${street.address.bairro}") }
     }
     Field("Número", a.numero) { change(a.copy(numero = it)) }
     Field("Bairro", a.bairro) { change(a.copy(bairro = it)) }
-    Field("Cidade", a.cidade) { change(a.copy(cidade = it)) }
-    Field("UF", a.uf) { change(a.copy(uf = it.take(2).uppercase())) }
+    Text("Diamantina · Minas Gerais (MG)")
     Field("Complemento", a.complemento) { change(a.copy(complemento = it)) }
     Field("Referência", a.referencia) { change(a.copy(referencia = it)) }
     Field("Cliente", a.cliente) { change(a.copy(cliente = it)) }
@@ -340,7 +382,7 @@ private fun RouteScreen(activity: MainActivity, model: OrdersModel, p: Plan, ord
     var external by rememberSaveable { mutableStateOf(p.external) }
     var last by rememberSaveable { mutableStateOf(p.last) }
     var group by rememberSaveable { mutableStateOf(p.group) }
-    var demo by rememberSaveable { mutableStateOf(false) }
+    var optimize by rememberSaveable { mutableStateOf(false) }
     var oneStop by rememberSaveable { mutableStateOf(false) }
     val settingsChanged = origin.trim() != p.origin || end != p.end || external.trim() != p.external || last != p.last || group != p.group
     val pending = orders.filter { it.id in p.ids && it.state == "PENDENTE" }
@@ -360,18 +402,20 @@ private fun RouteScreen(activity: MainActivity, model: OrdersModel, p: Plan, ord
         })
     }
     CheckLine("Agrupar endereços iguais", group) { group = it }
-    if (BuildConfig.DEBUG) CheckLine("Simular cálculo para teste", demo) { demo = it }
+    CheckLine("Otimizar sequência pela API configurada", optimize) { optimize = it }
+    Text(if (optimize) "Usa o servidor e a API configurados."
+        else "Sem API: mantém a ordem dos pedidos. O Google Maps calcula o trajeto ao abrir.")
     Button(enabled = pending.isNotEmpty() && !busy, onClick = {
         model.calculate({ old -> old.copy(origin = origin.trim(), end = end, external = external.trim(),
-            last = last, group = group, returnTo = if (old.lastCompleted.isBlank()) origin.trim() else old.returnTo) }, demo)
+            last = last, group = group, returnTo = if (old.lastCompleted.isBlank()) origin.trim() else old.returnTo) }, optimize)
     }) { Text(if (result == null) "Gerar rota" else "Recalcular") }
 
     if (result == null || settingsChanged) {
         if (p.addresses.isNotEmpty() || settingsChanged) Text("Gere a rota para aplicar as alterações.")
         return
     }
-    if (result.distanceMeters == 0L && result.durationSeconds == 0L && BuildConfig.DEBUG)
-        Text("Prévia sem estimativas de distância ou duração.")
+    if (result.distanceMeters == 0L && result.durationSeconds == 0L)
+        Text("Distância e duração serão exibidas no Google Maps.")
     else Text("Google Maps · ${result.distanceMeters / 1000.0} km · ${(result.durationSeconds + 59) / 60} min")
     result.orderedStopIds.forEachIndexed { index, id ->
         Text("${index + 1}. ${p.addresses[id].orEmpty()}", style = MaterialTheme.typography.titleMedium)

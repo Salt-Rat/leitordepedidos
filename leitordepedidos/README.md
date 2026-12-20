@@ -1,31 +1,44 @@
 # Leitor de pedidos
 
-Aplicativo Android para conferir endereços de notas, preparar um lote de entregas e abrir o percurso no Google Maps. A câmera, o leitor de texto e o cadastro funcionam localmente. O cálculo real usa um servidor Ktor.
+Aplicativo Android para ler comandas, conferir o cliente e o endereço, separar pedidos em grupos de rota e abrir o percurso no Google Maps.
 
-## Instalar no Motorola
+## Instalar a versão 0.1.1
 
-Transfira o arquivo Leitor-de-Pedidos-0.1.0-teste.apk para o aparelho e abra pelo aplicativo de arquivos. Se o Android solicitar, autorize a instalação para esse aplicativo e confirme. Abra **Leitor de pedidos** e autorize a câmera ao fotografar. Para conferir a ordem e os trechos sem acessar a API, selecione os pedidos e ative **Simular cálculo para teste** na tela Rota.
+Abra `Leitor-de-Pedidos-0.1.1-teste.apk` no celular e confirme a atualização. O pacote de teste e a chave de assinatura são os mesmos da versão 0.1.0. Instale por cima da versão anterior, sem desinstalar, para manter os pedidos.
 
-## Compilar e testar no Windows
+## Fotografar e revisar
 
-Use JDK 21 e o SDK Android 35 com Build Tools 35.0.0. Configure ANDROID_HOME ou o sdk.dir no local.properties do projeto android.
+Cidade e estado ficam fixos em Diamantina, MG. O leitor procura o cliente nos campos Nome/Cliente/Consumidor/Destinatário e também próximo ao início do endereço. Nomes sem rótulo recebem um aviso para conferência. Se não conseguir identificar o cliente, o app avisa e permite preencher o campo manualmente. O nome é salvo com o pedido e aparece na lista e na busca.
 
-```powershell
-Set-Location android
-.\gradlew.bat testDebugUnitTest lintDebug assembleDebug
-.\gradlew.bat connectedDebugAndroidTest
-Set-Location ..\server
-.\gradlew.bat test
+A leitura de ruas e quebras de linha mantém as regras anteriores. A foto não é armazenada no cadastro.
+
+## Separar rotas
+
+1. Marque os pedidos desejados ou use **Selecionar todos exibidos**.
+2. Digite o nome do grupo, por exemplo `Centro`, e toque em **Salvar selecionados neste grupo**.
+3. Filtre o grupo e use **Selecionar pendentes exibidos**.
+4. Toque em **Criar rota com selecionados**. Somente esses pedidos entram na rota.
+5. Informe partida e destino, toque em **Gerar rota** e depois **Abrir no Google Maps**.
+
+O modo padrão funciona sem servidor ou chave de API. Mantém a ordem dos pedidos e o Google Maps calcula os caminhos, distância e duração ao abrir. Não otimiza automaticamente a sequência de entregas. Lotes longos são abertos por trechos, com até três paradas intermediárias por link. Também existe navegação de uma parada por vez. O limite atual do lote é de 25 paradas intermediárias.
+
+A opção **Otimizar sequência pela API configurada** é opcional e exige o [servidor de rotas](server/README.md).
+
+## Excluir pedidos
+
+**Excluir selecionados** remove somente os pedidos marcados. **Excluir todos os pedidos** inclui todos os grupos, rascunhos e entregues, mesmo com filtro ativo. Ambos mostram a quantidade e exigem confirmação em um segundo diálogo. Cancelar não altera os dados. Excluir pedidos da rota atual invalida o percurso para que seja recalculado.
+
+## Compilar e testar
+
+Use JDK 21, SDK Android 35 e Build Tools 35.0.0. Configure `sdk.dir` em `android/local.properties` ou `ANDROID_HOME`.
+
+```sh
+cd android
+bash gradlew testDebugUnitTest assembleDebug
 ```
 
-O APK de teste é produzido em android/app/build/outputs/apk/debug/app-debug.apk. A tarefa connectedDebugAndroidTest requer aparelho ou emulador autorizado. Use os casos de [validação física](specs/08-validacao.md) no Moto G75.
+Os testes unitários cobrem leitura de nomes, revisão e regras de rotas. Os testes de integração usam Robolectric com Room/SQLite real em ambiente simulado para conferir persistência, seleção de grupos, exclusão e migração do banco. Não substituem a conferência da câmera e navegação no celular.
 
-## Experimentar o fluxo
+O APK é gerado em `android/app/build/outputs/apk/debug/app-debug.apk`. A chave de atualização local está em `build/android-user/debug.keystore`; sem ela não é possível substituir o APK anterior preservando a instalação.
 
-Adicione um pedido manual ou fotografe uma nota. Confira o endereço, selecione o pedido na lista e informe partida e fim. A opção de teste inverte a ordem das paradas intermediárias e omite estimativas. Use endereços fictícios nessa modalidade. Ela está disponível na compilação debug, que tem pacote separado da versão de distribuição.
-
-## Configurar o cálculo real
-
-Execute o servidor com JDK 21. Configure GOOGLE_ROUTES_API_KEY, OIDC_ISSUER, OIDC_JWKS_URL, OIDC_AUDIENCE, ROUTES_ALLOWED_SUBJECTS, ROUTES_MAX_CALLS e ROUTES_MAX_CALLS_PER_USER. A lista de usuários usa assuntos JWT separados por vírgula. Coloque um proxy HTTPS diante do servidor local e configure o endereço HTTPS e um JWT vigente em Configuração no aplicativo. O token fica em memória e deve ser informado de novo após o processo encerrar. Mantenha as cotas do Google configuradas, pois os limites em memória do servidor reiniciam junto com o processo.
-
-Para testar o contrato localmente, defina ROUTES_SIMULATED=true e execute .\gradlew.bat run dentro de server. A simulação local fica vinculada a 127.0.0.1. Consulte o [contrato OpenAPI](contracts/openapi.yaml) e o [registro de implementação](specs/PROGRESSO.md).
+Os fontes do módulo compartilhado não estavam nesta cópia. Foi recuperado o módulo compilado existente, conforme [registro de recuperação](android/app/libs/README.md).

@@ -89,7 +89,7 @@ fun Capture(onRead: (Reading) -> Unit, close: () -> Unit) {
                     val located = lines.mapNotNull { line ->
                         line.boundingBox?.let { LocatedLine(line.text, it.left, it.top, it.right, it.bottom) }
                     }
-                    val reading = ReceiptParser.parse(if (located.isEmpty()) task.result.text else receiptText(located))
+                    val reading = LocalReceiptReader.parse(if (located.isEmpty()) task.result.text else receiptText(located))
                     if (hasSideBySideDestinations(located) || reading.choices.size > 1)
                         error = "Mais de um endereço. Recorte a nota desejada ou tire outra foto."
                     else if ("SEM_ENDERECO" in reading.alerts) error = "Endereço não localizado. Aproxime, gire ou digite."
